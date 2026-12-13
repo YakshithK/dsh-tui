@@ -2,7 +2,10 @@ import { call } from "./transport.mjs";
 import { Mux } from "./mux.mjs";
 
 const { items } = await call("session/list", { _request: {} });
-const live = items.find((s) => s.agentAvailable) ?? items[0];
+const live = items.find((s) => s.running && !s.parentSessionId)
+    ?? items.find((s) => s.agentAvailable && !s.parentSessionId)
+    ?? items.find((s) => !s.parentSessionId);
+    
 if (!live) throw new Error("no sessions");
 console.log("attaching to", live.sessionId);
 

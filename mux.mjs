@@ -7,7 +7,7 @@ export class Mux {
     #opened;
 
     constructor() {
-        const url = `$(baseUrl().replace(/^http/, "ws")}/api/remote.mux?k=${key()}`;
+        const url = `${baseUrl().replace(/^http/, "ws")}/api/remote.mux?k=${key()}`;
         this.#ws = new WebSocket(url);
         this.#opened = new Promise((resolve, reject) => {
             this.#ws.addEventListener("open", resolve);
@@ -24,10 +24,10 @@ export class Mux {
         return this.#opened;
     }
 
-    stream(endpoint, payload, handlers = {}) {
-        const streamId = `s$(this.#nextId++)`;
+    stream(endpoint, args, handlers = {}) {
+        const streamId = `s${this.#nextId++}`;
         this.#streams.set(streamId, handlers);
-        this.#ws.send(JSON.stringify({ type: "open", streamId, endpoint, payload }));
+        this.#ws.send(JSON.stringify({ type: "open", streamId, endpoint, payload: { args } }));
         return streamId;
     }
 
