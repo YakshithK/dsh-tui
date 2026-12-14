@@ -1,13 +1,16 @@
 import { call } from "./transport.mjs";
 import { Mux } from "./mux.mjs";
 
+const wanted = process.argv[2];
 const { items } = await call("session/list", { _request: {} });
-const live = items.find((s) => s.running && !s.parentSessionId)
-    ?? items.find((s) => s.agentAvailable && !s.parentSessionId)
-    ?? items.find((s) => !s.parentSessionId);
-    
-if (!live) throw new Error("no sessions");
-console.log("attaching to", live.sessionId);
+
+const live = wanted
+    ? items.find((s) => s.sessionId === wanted)
+    : items.find((s) => s.running && !s.parentSessionId) ?? items.find((s) => !s.parentSessionId);
+
+if (!live) throw new Error(wanted ? `no session ${wanted}` : "no sessions");
+if (live.parentSessionId) throw new Error(`session ${live.sessionId} is a subagent session`);
+console.log("attaching to", live.sessionId, live.running ? "(running)" : "(idle)");
 
 const mux = new Mux();
 await mux.open();
@@ -27,4 +30,9 @@ mux.stream("session/follow", {
   },
   onEnd: () => console.log("stream ended"),
   onError: (msg) => console.log("stream error", JSON.stringify(msg)),
+});
+
+process.on("SIGINT", () => {
+    mux.close();
+    process.exit(0);
 });
