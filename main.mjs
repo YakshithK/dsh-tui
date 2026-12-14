@@ -121,7 +121,12 @@ async function send() {
         stdout.write("(previous send still in flight)\n");
         return;
     }
-
+    if (text === "/stop") {
+        endInline();
+        stdout.write("/stop\n");
+        await call("session/cancel", { request: { sessionId: live.sessionId } }).catch(() => {});
+        return;
+    }
     const steer = text.startsWith("!");
     const content = steer ? text.slice(1).trim() : text;
     if (content === "") return;
@@ -168,7 +173,7 @@ mux.stream("session/follow", {
             }
             clearPrompt();
             endInline();
-            stdout.write("\n[following]  type to send, !prefix to steer, Ctrl+C cancels, Ctrl+D quits\n");
+            stdout.write("\n[following]  type to send, !prefix to steer, Esc Esc cancels, Ctrl+C clears then quits\n");
             return;
         }
         if (frame.type === "event") return onEvent(frame.event);
@@ -194,6 +199,41 @@ raw = true;
 prompt();
 
 let esc = 0; // 0 none, 1 after ESC, 2 inside a CSI sequence
+let escTimer = null;
+let escAt = 0;
+
+function cancelTurn() {
+    call("session/cancel", { request: { sessionId: live.sessionId } }).catch(() => {});
+    clearPrompt();
+    endInline();
+    stdout.write("\n[turn cancelled]\n");
+}
+
+function bareEsc() {
+    const now = Date.now();
+    if (escAt !== 0 && now - escAt < 500) {
+        escAt = 0;
+        cancelTurn();
+        return;
+    }
+    escAt = now;
+}
+
+function armEscTimer() {
+    if (escTimer) clearTimeout(escTimer);
+    escTimer = setTimeout(() => {
+        escTimer = null;
+        esc = 0;
+        bareEsc();
+    }, 50);
+}
+
+function dropEscTimer() {
+    if (escTimer) {
+        clearTimeout(escTimer);
+        escTimer = null;
+    }
+}
 
 stdin.on("data", (chunk) => {
   for (const char of chunk) {
@@ -202,27 +242,41 @@ stdin.on("data", (chunk) => {
       continue;
     }
     if (esc === 1) {
-      esc = char === "[" ? 2 : 0;              // ESC [ -> CSI, ESC + other -> drop
-      continue;
+      if (char === "[") {
+        dropEscTimer();
+        esc = 2;
+        continue;
+      }
+      if (char === "\u001b") {
+        dropEscTimer();
+        bareEsc();          // the first ESC was real
+        esc = 1;
+        armEscTimer();      // still waiting on the second
+        continue;
+      }
+      dropEscTimer();
+      esc = 0;
+      continue;             // Alt+key or unknown sequence: drop it
     }
-    if (char === "\u001b") {                
+    if (char === "\u001b") {
       esc = 1;
+      armEscTimer();
       continue;
     }
 
-    if (char === "\u0004") {                   // Ctrl+D: quit
-      restore();
-      process.exit(0);
-    }
-    if (char === "\u0003") {                   // Ctrl+C: clear input, else cancel turn
+    if (char === "\u0003") {                   // Ctrl+C: clear input, then quit
       if (buffer !== "") {
         buffer = "";
-        clearPrompt();
+        redrawPrompt();
       } else {
-        call("session/cancel", { request: { sessionId: live.sessionId } }).catch(() => {});
-        clearPrompt();
-        stdout.write("[cancel requested]\n");
+        restore();
+        process.exit(0);
       }
+      continue;
+    }
+    if (char === "\u0015") {                   // Ctrl+U: kill line
+      buffer = "";
+      redrawPrompt();
       continue;
     }
     if (char === "\r" || char === "\n") {
@@ -231,7 +285,6 @@ stdin.on("data", (chunk) => {
     }
     if (char === "\u007f" || char === "\b") {
       buffer = buffer.slice(0, -1);
-      clearPrompt();
       redrawPrompt();
       continue;
     }
