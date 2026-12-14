@@ -170,8 +170,9 @@ export class Screen {
         let changed = false;
         for (let i = 0; i < n; i++) {
             const line = i < h ? fit(rows[i] ?? "", w) : "";
-            if (line === (this.#prev[i] ?? "")) continue;
-            buf += `\x1b[${i + 1};1H${line}\x1b[0m\x1b[K`;
+            const prev = this.#prev[i];
+            if (prev !== undefined && line === prev) continue;
+            buf += `\x1b[${i + 1};1H\x1b[2K${line}\x1b[0m`;
             this.#prev[i] = line;
             changed = true;
         }

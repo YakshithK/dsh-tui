@@ -1,33 +1,49 @@
 import { call } from "./transport.mjs";
 import { Mux } from "./mux.mjs";
+import { Screen } from "./screen.mjs";
+import { View } from "./view.mjs";
+
+const stdin = process.stdin;
+const stdout = process.stdout;
+const screen = new Screen(stdout);
+const view = new View();
 
 const wanted = process.argv[2];
 const { items } = await call("session/list", { _request: {} });
 const live = wanted
     ? items.find((s) => s.sessionId === wanted)
     : items.find((s) => s.running && !s.parentSessionId) ?? items.find((s) => !s.parentSessionId);
+if (!live) {
+    console.error("no running session in this workspace; pass a session id:\n  node main.mjs <sessionId>");
+    process.exit(1);
+}
 if (!live) throw new Error("no session");
 if (live.parentSessionId) throw new Error(`session ${live.sessionId} is a subagent session`);
 
-const seen = new Set();
-let inline = false;
-let buffer = "";
-let raw = false
-let sending = false;
+const meta = live.projections?.values ?? {};
+view.header = {
+    project: (live.cwd ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "",
+    title: meta.title ?? live.sessionId.slice(0, 8),
+    model: meta.modelSelection?.next?.model ?? "",
+};
+view.status = "starting";
 
-const stdin = process.stdin;
-const stdout = process.stdout;
+const seen = new Set();
+let raw = false;
+let sending = false;
+let streamBlock = null;
 
 function restore() {
-    if (!raw) return;
-    raw = false;
-    try {
-        stdin.setRawMode(false);
-    } catch {
-        /* already gone? */
+    if (raw) {
+        raw = false;
+        try {
+            stdin.setRawMode(false);
+        } catch {
+            /* already gone */
+        }
+        stdin.pause();
     }
-    stdin.pause();
-    stdout.write("\x1b[?25h"); // show cursor
+    screen.leave();
 }
 
 process.on("exit", restore);
@@ -36,103 +52,95 @@ process.on("SIGINT", () => {
     process.exit(0);
 });
 process.on("uncaughtException", (err) => {
-    restore()
+    restore();
     console.error(err);
     process.exit(1);
 });
 
-let promptVisible = false;
-
-function prompt() {
-    if (promptVisible) return;
-    endInline();                    // never draw the input on top of output
-    stdout.write(`> ${buffer}`);
-    promptVisible = true;
+function render() {
+    const { rows, cursor } = view.render(screen.columns, screen.rows);
+    screen.paint(rows, cursor);
 }
 
-function clearPrompt() {
-    if (!promptVisible) return;
-    stdout.write("\r\x1b[2K");
-    promptVisible = false;
+let pendingRender = false;
+function renderSoon() {
+    if (pendingRender) return;
+    pendingRender = true;
+    setTimeout(() => {
+        pendingRender = false;
+        render();
+    }, 50);
 }
 
-function redrawPrompt() {
-    if (!promptVisible) return prompt();
-    stdout.write(`\r\x1b[2K> ${buffer}`);
-}
-
-function endInline() {
-    if (inline) {
-        stdout.write("\n");
-        inline = false;
-    }
-}
+stdout.on("resize", () => {
+    screen.invalidate();
+    render();
+});
 
 function textOf(message) {
     const parts = Array.isArray(message?.content) ? message.content : [];
     return parts.filter((p) => p.type === "text").map((p) => p.text).join(" ");
 }
+
 function oneLine(value, max = 160) {
     const flat = String(value ?? "").replace(/\s+/g, " ").trim();
-    return flat.length > max ? flat.slice(0, max) + "…" : flat;
+    return flat.length > max ? flat.slice(0, max) + "\u2026" : flat;
 }
 
 function onEvent(event) {
     if (seen.has(event.seq)) return;
     seen.add(event.seq);
-    clearPrompt();
     if (event.type === "turn/start") {
-        endInline();
-        stdout.write(`\n--- turn ${event.data?.turn ?? "?"} ---\n`);
+        view.status = "running";
+    } else if (event.type === "turn/end") {
+        view.status = "following";
     } else if (event.type === "tool/call") {
-        endInline();
-        stdout.write(`   > ${event.data?.name ?? "tool"} ${oneLine(event.data?.arguments, 120)}\n`);
+        view.add("tool", `${event.data?.name ?? "tool"} ${oneLine(event.data?.arguments, 120)}`);
     } else if (event.type === "tool/result") {
-        endInline();
         const failed = event.data?.message?.isError === true || event.data?.error !== undefined;
-        stdout.write(`   ${failed ? "x" : "+"} ${oneLine(textOf(event.data?.message), 140)}\n`);
-    } else if (event.type === "step/end") {
-        endInline();
+        view.add("tool", `${failed ? "x" : "+"} ${oneLine(textOf(event.data?.message), 140)}`);
     }
+    renderSoon();
 }
 
 function onStream(frame) {
-    clearPrompt();
     if (frame.type === "start") {
-        endInline();
-        stdout.write("\n");
-    } else if (frame.type === "end") {
-        endInline();
+        streamBlock = view.add("assistant", "");
+        renderSoon();
     } else if (frame.type === "chunk" && frame.chunk.type === "text-delta") {
-        stdout.write(frame.chunk.text);
-        inline = true;
+        if (!streamBlock) streamBlock = view.add("assistant", "");
+        view.appendText(streamBlock, frame.chunk.text);
+        renderSoon();
+    } else if (frame.type === "end") {
+        streamBlock = null;
+        render();
     }
 }
 
 async function send() {
-    const text = buffer.trim();
-    buffer = "";
-    clearPrompt();
-    if (text === "") {
-        prompt();
-        return;
-    }
+    const text = view.input.trim();
+    view.input = "";
+    view.caret = 0;
+    render();
+    if (text === "") return;
     if (sending) {
-        stdout.write("(previous send still in flight)\n");
+        view.add("system", "previous send still in flight");
+        render();
         return;
     }
     if (text === "/stop") {
-        endInline();
-        stdout.write("/stop\n");
         await call("session/cancel", { request: { sessionId: live.sessionId } }).catch(() => {});
+        view.add("system", "stop requested");
+        render();
         return;
     }
     const steer = text.startsWith("!");
     const content = steer ? text.slice(1).trim() : text;
     if (content === "") return;
 
-    endInline();
-    stdout.write(`> ${content}\n`);        // local echo
+    view.add("user", content);
+    view.status = "sending";
+    render();
 
     sending = true;
     try {
@@ -145,12 +153,27 @@ async function send() {
             },
         });
     } catch (err) {
-        endInline();
-        stdout.write(`[send failed ${err.code ?? ""} ${err.message}]\n`);
+        view.add("system", `send failed ${err.code ?? ""} ${err.message}`.trim());
     } finally {
         sending = false;
+        view.status = "following";
+        render();
     }
 }
+
+function cancelTurn() {
+    call("session/cancel", { request: { sessionId: live.sessionId } }).catch(() => {});
+    view.add("system", "turn cancelled");
+    view.status = "following";
+    render();
+}
+
+stdin.setRawMode(true);
+stdin.resume();
+stdin.setEncoding("utf8");
+raw = true;
+screen.enter();
+render();
 
 const mux = new Mux();
 await mux.open();
@@ -159,55 +182,46 @@ mux.stream("session/follow", {
 }, {
     onItem: (frame) => {
         if (frame.type === "snapshot") {
-            clearPrompt();
-            stdout.write(`[${live.sessionId}]\n`);
+            view.clear();
             for (const record of frame.records) {
                 if (record.type !== "event") continue;
                 const event = record.event;
                 if (event.type === "assistant/message") {
                     const text = textOf(event.data?.message);
-                    if (text !== "") stdout.write(`\n${text}\n`);
+                    if (text !== "") view.add("assistant", text);
+                    continue;
+                }
+                if (event.type === "user/message") {
+                    const text = textOf(event.data);
+                    if (text !== "") view.add("user", text);
                     continue;
                 }
                 onEvent(event);
             }
-            clearPrompt();
-            endInline();
-            stdout.write("\n[following]  type to send, !prefix to steer, Esc Esc cancels, Ctrl+C clears then quits\n");
+            view.status = "following";
+            render();
             return;
         }
         if (frame.type === "event") return onEvent(frame.event);
         if (frame.type === "assistant-stream") return onStream(frame.frame);
-    }, 
+    },
     onError: (msg) => {
-        endInline();
-        stdout.write(`\n[stream error ${msg.error?.code}]\n`);
+        view.add("system", `stream error ${msg.error?.code ?? ""}`.trim());
+        render();
     },
     onClose: () => {
-        endInline();
-        stdout.write("\n[mux closed; restart to follow again]\n");
-        restore();
-        process.exit(0);
+        view.add("system", "stream closed, restart to follow again");
+        render();
+        setTimeout(() => {
+            restore();
+            process.exit(0);
+        }, 600);
     },
 });
-
-stdin.setRawMode(true);
-stdin.resume();
-stdin.setEncoding("utf8");
-stdout.write("\x1b[?25l"); // hide cursor
-raw = true;
-prompt();
 
 let esc = 0; // 0 none, 1 after ESC, 2 inside a CSI sequence
 let escTimer = null;
 let escAt = 0;
-
-function cancelTurn() {
-    call("session/cancel", { request: { sessionId: live.sessionId } }).catch(() => {});
-    clearPrompt();
-    endInline();
-    stdout.write("\n[turn cancelled]\n");
-}
 
 function bareEsc() {
     const now = Date.now();
@@ -236,60 +250,64 @@ function dropEscTimer() {
 }
 
 stdin.on("data", (chunk) => {
-  for (const char of chunk) {
-    if (esc === 2) {
-      if (char >= "@" && char <= "~") esc = 0; // final byte ends the sequence
-      continue;
-    }
-    if (esc === 1) {
-      if (char === "[") {
-        dropEscTimer();
-        esc = 2;
-        continue;
-      }
-      if (char === "\u001b") {
-        dropEscTimer();
-        bareEsc();          // the first ESC was real
-        esc = 1;
-        armEscTimer();      // still waiting on the second
-        continue;
-      }
-      dropEscTimer();
-      esc = 0;
-      continue;             // Alt+key or unknown sequence: drop it
-    }
-    if (char === "\u001b") {
-      esc = 1;
-      armEscTimer();
-      continue;
-    }
+    for (const char of chunk) {
+        if (esc === 2) {
+            if (char >= "@" && char <= "~") esc = 0;
+            continue;
+        }
+        if (esc === 1) {
+            if (char === "[") {
+                dropEscTimer();
+                esc = 2;
+                continue;
+            }
+            if (char === "\u001b") {
+                dropEscTimer();
+                bareEsc();
+                esc = 1;
+                armEscTimer();
+                continue;
+            }
+            dropEscTimer();
+            esc = 0;
+            continue;
+        }
+        if (char === "\u001b") {
+            esc = 1;
+            armEscTimer();
+            continue;
+        }
 
-    if (char === "\u0003") {                   // Ctrl+C: clear input, then quit
-      if (buffer !== "") {
-        buffer = "";
-        redrawPrompt();
-      } else {
-        restore();
-        process.exit(0);
-      }
-      continue;
+        if (char === "\u0003") {
+            if (view.input !== "") {
+                view.input = "";
+                view.caret = 0;
+                render();
+            } else {
+                restore();
+                process.exit(0);
+            }
+            continue;
+        }
+        if (char === "\u0015") {
+            view.input = "";
+            view.caret = 0;
+            render();
+            continue;
+        }
+        if (char === "\r" || char === "\n") {
+            send();
+            continue;
+        }
+        if (char === "\u007f" || char === "\b") {
+            view.input = view.input.slice(0, -1);
+            view.caret = view.input.length;
+            render();
+            continue;
+        }
+        if (char < " ") continue;
+        view.input += char;
+        view.caret = view.input.length;
+        render();
     }
-    if (char === "\u0015") {                   // Ctrl+U: kill line
-      buffer = "";
-      redrawPrompt();
-      continue;
-    }
-    if (char === "\r" || char === "\n") {
-      send();
-      continue;
-    }
-    if (char === "\u007f" || char === "\b") {
-      buffer = buffer.slice(0, -1);
-      redrawPrompt();
-      continue;
-    }
-    if (char < " ") continue;
-    buffer += char;
-    redrawPrompt();
-  }
 });
