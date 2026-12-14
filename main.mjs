@@ -56,6 +56,11 @@ function clearPrompt() {
     promptVisible = false;
 }
 
+function redrawPrompt() {
+    if (!promptVisible) return prompt();
+    stdout.write(`\r\x1b[2K> ${buffer}`);
+}
+
 function endInline() {
     if (inline) {
         stdout.write("\n");
@@ -161,8 +166,9 @@ mux.stream("session/follow", {
                 }
                 onEvent(event);
             }
+            clearPrompt();
             endInline();
-            stdout.write("\n[following]  type to send, !prefix to steer, Ctrl+C cancels, Ctrl+Q quits\n");
+            stdout.write("\n[following]  type to send, !prefix to steer, Ctrl+C cancels, Ctrl+D quits\n");
             return;
         }
         if (frame.type === "event") return onEvent(frame.event);
@@ -199,12 +205,12 @@ stdin.on("data", (chunk) => {
       esc = char === "[" ? 2 : 0;              // ESC [ -> CSI, ESC + other -> drop
       continue;
     }
-    if (char === "\u001b") {
+    if (char === "\u001b") {                
       esc = 1;
       continue;
     }
 
-    if (char === "\u0011") {                   // Ctrl+Q: quit
+    if (char === "\u0004") {                   // Ctrl+D: quit
       restore();
       process.exit(0);
     }
@@ -212,11 +218,9 @@ stdin.on("data", (chunk) => {
       if (buffer !== "") {
         buffer = "";
         clearPrompt();
-        prompt();
       } else {
         call("session/cancel", { request: { sessionId: live.sessionId } }).catch(() => {});
         clearPrompt();
-        endInline();
         stdout.write("[cancel requested]\n");
       }
       continue;
@@ -227,11 +231,12 @@ stdin.on("data", (chunk) => {
     }
     if (char === "\u007f" || char === "\b") {
       buffer = buffer.slice(0, -1);
-      prompt();
+      clearPrompt();
+      redrawPrompt();
       continue;
     }
     if (char < " ") continue;
     buffer += char;
-    prompt();
+    redrawPrompt();
   }
 });
