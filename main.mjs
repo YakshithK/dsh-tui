@@ -17,7 +17,6 @@ if (!live) {
     console.error("no running session in this workspace; pass a session id:\n  node main.mjs <sessionId>");
     process.exit(1);
 }
-if (!live) throw new Error("no session");
 if (live.parentSessionId) throw new Error(`session ${live.sessionId} is a subagent session`);
 
 const meta = live.projections?.values ?? {};
@@ -121,6 +120,7 @@ async function send() {
     const text = view.input.trim();
     view.input = "";
     view.caret = 0;
+    view.bottom();
     render();
     if (text === "") return;
     if (sending) {
@@ -222,6 +222,8 @@ mux.stream("session/follow", {
 let esc = 0; // 0 none, 1 after ESC, 2 inside a CSI sequence
 let escTimer = null;
 let escAt = 0;
+let csi = "";
+let pasting = false; // between CSI 200~ and 201~
 
 function bareEsc() {
     const now = Date.now();
@@ -249,16 +251,57 @@ function dropEscTimer() {
     }
 }
 
+function onCsi(seq) {
+    if (seq === "200~") { pasting = true; return; }
+    if (seq === "201~") { pasting = false; return; }
+    if (seq === "5~" || seq === "5;2~") {
+        view.page(1);
+        render();
+        return;
+    }
+    if (seq === "6~" || seq === "6;2~") {
+        view.page(-1);
+        render();
+        return;
+    }
+    if (seq === "A"){
+        view.scrollBy(1);
+        render();
+        return;
+    }
+    if (seq === "B") {
+        view.scrollBy(-1);
+        render();
+        return;
+    }
+    if (seq === "1;5H" || seq === "1;5~") {
+        view.scrollBy(Number.MAX_SAFE_INTEGER);
+        render();
+        return;
+    }
+    if (seq === "4;5H" || seq === "4;5~") {
+        view.bottom();
+        render();
+    }
+}
+
 stdin.on("data", (chunk) => {
     for (const char of chunk) {
         if (esc === 2) {
-            if (char >= "@" && char <= "~") esc = 0;
+            csi += char;
+            if (char >= "@" && char <= "~"){
+                esc = 0;
+                const seq = csi;
+                csi = "";
+                onCsi(seq);
+            }
             continue;
         }
         if (esc === 1) {
             if (char === "[") {
                 dropEscTimer();
                 esc = 2;
+                csi = "";
                 continue;
             }
             if (char === "\u001b") {
@@ -292,6 +335,13 @@ stdin.on("data", (chunk) => {
         if (char === "\u0015") {
             view.input = "";
             view.caret = 0;
+            render();
+            continue;
+        }
+        if (pasting && char === "\r") continue;
+        if (pasting && char === "\n") {
+            view.input += "\n";
+            view.caret = view.input.length;
             render();
             continue;
         }

@@ -1,4 +1,5 @@
 import { wrap, width, fit } from "./screen.mjs";
+import { renderMarkdown }from "./format.mjs";
 
 const RESET = "\x1b[0m";
 const HEADER = "\x1b[7m";
@@ -74,6 +75,7 @@ export class View {
     input = "";
     caret = 0;
     scroll = 0;
+    bodyHeight = 1;
     #cache = new WeakMap();
 
     add(kind, text) {
@@ -103,6 +105,10 @@ export class View {
         if (this.scroll < 0) this.scroll = 0;
     }
 
+    page(dir) {
+        this.scrollBy(dir * Math.max(1, this.bodyHeight - 2));
+    }
+
     bottom() {
         this.scroll = 0;
     }
@@ -112,9 +118,9 @@ export class View {
         if (cached && cached.cols === cols && cached.text === block.text) return cached.lines;
         const inner = Math.max(4, cols - 2);
         const style = STYLE[block.kind] ?? "";
-        const prefix = PREFIX[block.kind] ?? " ";
-        const body = block.lines ?? wrap(block.text ?? "", inner);
-        const lines = body.map((line, i) => style + (i === 0 ? prefix : " ") + line + (style ? RESET : ""));
+        const prefix = PREFIX[block.kind] ?? "  ";
+        const body = block.kind === "assistant" ? renderMarkdown(block.text ?? "", inner) : wrap(block.text ?? "", inner);
+        const lines = body.map((line, i) => style + (i === 0 ? prefix : "  ") + line + (style ? RESET : ""));
         this.#cache.set(block, {cols, text: block.text, lines});
         return lines;
     }
@@ -135,6 +141,13 @@ export class View {
         return HEADER + fit(text, cols) + " ".repeat(pad) + RESET;
     }
 
+    #statusRow(cols) {
+        const left = " " + this.status;
+        const right = this.scroll > 0 ? `↑ ${this.scroll} ` : "";
+        const gap = Math.max(1, cols - width(left) - width(right));
+        return DIM + fit(left + " ".repeat(gap) + right, cols) + RESET;
+    }
+
     // -> { rows, cursor } with cursor 0-based, or null when hidden.
     render(cols, rows) {
         const w = Math.max(10, cols);
@@ -142,6 +155,7 @@ export class View {
         const composer = layoutComposer(this.input, this.caret, w, Math.min(MAX_COMPOSER_ROWS, h - 3));
         const composerRows = composer.lines.length;
         const bodyH = Math.max(1, h - 2 - composerRows);
+        this.bodyHeight = bodyH;
         const body = this.#body(w);
         const maxScroll = Math.max(0, body.length - bodyH);
         this.scroll = Math.min(Math.max(this.scroll, 0), maxScroll);
@@ -149,11 +163,10 @@ export class View {
         const visible = body.slice(start, start + bodyH);
         while (visible.length < bodyH) visible.push("");
 
-        const status = DIM + fit(" " + this.status, w) + RESET;
         const prompt = composer.lines.map((line, i) => (i === 0 ? "> " : "  ") + line);
 
         return {
-            rows: [this.#headerRow(w), ...visible, status, ...prompt],
+            rows: [this.#headerRow(w), ...visible, this.#statusRow(w), ...prompt],
             cursor: {
                 row: 1 + bodyH + 1 + composer.caretRow,
                 col: composer.caretCol,
