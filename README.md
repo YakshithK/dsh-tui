@@ -42,3 +42,5 @@ Needs a real TTY. It will not run in a pipe.
 - Markdown covers headings, bullets, numbered lists, quotes, rules, fenced code,
   tables and inline bold/italic/code/links. Nested lists and indented code fall
   back to plain paragraphs.
+
+![alt text](image.png)
