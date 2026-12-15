@@ -43,4 +43,8 @@ Needs a real TTY. It will not run in a pipe.
   tables and inline bold/italic/code/links. Nested lists and indented code fall
   back to plain paragraphs.
 
+## License
+
+MIT. See [LICENSE](LICENSE).
+
 ![alt text](screenshot.png)
