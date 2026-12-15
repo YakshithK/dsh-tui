@@ -1,7 +1,7 @@
-import { call } from "./transport.mjs";
 import { Mux } from "./mux.mjs";
 import { Screen } from "./screen.mjs";
 import { View } from "./view.mjs";
+import { call } from "./host.mjs";
 
 const stdin = process.stdin;
 const stdout = process.stdout;
