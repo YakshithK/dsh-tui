@@ -6,13 +6,24 @@ This is merely a client, not a second agent. It doesn't create sessions (for now
 
 ## Requirements
 
-- Node 22 or newer (built-in `fetch` and `WebSocket`)
-- DeepSeek Harness installed and running
+- DeepSeek Harness installed and running on the same machine
+- Windows x64 for the single-file binary (Node is embedded, nothing else to install)
+- Node 22 or newer when running from source
+
+## Download
+
+Grab `dsh-tui.exe` from [Releases](https://github.com/YakshithK/dsh-tui/releases/latest), put it anywhere on your `PATH` and run it from a terminal while DeepSeek Harness is open. It is self-contained, so it needs no Node install.
 
 ## Run
 
+    .\dsh-tui.exe # Newest running session
+    .\dsh-tui.exe <sessionId> # A specific session
+
+From a checkout:
+
     node main.mjs # Newest running session
     node main.mjs <sessionId> # A specific session
+    node main.mjs --version
 
 The client finds the app's local host process and authenticates with the session secret the app already stores, so there is no extra process, port or key to manage. It also starts in a couple of seconds, once.
 
@@ -42,6 +53,12 @@ Needs a real TTY. It will not run in a pipe.
 - Markdown covers headings, bullets, numbered lists, quotes, rules, fenced code,
   tables and inline bold/italic/code/links. Nested lists and indented code fall
   back to plain paragraphs.
+
+## Build the binary
+
+    pwsh scripts/build-sea.ps1
+
+Needs Node 22, plus network access for `esbuild` and `postject` fetched through `npx`. Writes `dist\dsh-tui.exe`, checks `--version`, and prints its SHA256. The build is Windows x64 because port discovery uses PowerShell and WMI.
 
 ## License
 
